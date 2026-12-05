@@ -28,19 +28,20 @@ resize()
 local header=make("TextLabel",{Size=UDim2.new(1,-100,0,45),Position=UDim2.fromOffset(16,0),Text="DNA by Panda  /  Fish It",Font=Enum.Font.GothamBold,TextSize=18,TextColor3=white,TextXAlignment=Enum.TextXAlignment.Left,BackgroundTransparency=1,Active=true},window)
 local minimize=make("TextButton",{Text="—",Size=UDim2.fromOffset(34,28),Position=UDim2.new(1,-84,0,9),BackgroundColor3=soft,TextColor3=white,TextSize=20},window)
 local close=make("TextButton",{Text="X",Size=UDim2.fromOffset(34,28),Position=UDim2.new(1,-44,0,9),BackgroundColor3=Color3.fromRGB(115,43,62),TextColor3=white},window)
-local panda=make("TextButton",{Text="🐼",TextSize=30,Size=UDim2.fromOffset(52,52),Position=UDim2.fromOffset(20,100),Visible=false,BackgroundColor3=soft},screen)
+local panda=make("TextButton",{Name="PandaRestoreIcon",Text="🐼",TextSize=30,Size=UDim2.fromOffset(52,52),Position=UDim2.fromOffset(20,100),Visible=false,BackgroundTransparency=1,BorderSizePixel=0,AutoButtonColor=false},screen)
 make("UICorner",{CornerRadius=UDim.new(1,0)},panda)
 local sidebar=make("Frame",{Size=UDim2.new(0,155,1,-57),Position=UDim2.fromOffset(10,49),BackgroundColor3=soft,BorderSizePixel=0},window)
 make("UICorner",{CornerRadius=UDim.new(0,8)},sidebar)
 local content=make("Frame",{Size=UDim2.fromOffset(430,380),Position=UDim2.fromOffset(178,55),BackgroundTransparency=1},window)
 local pages={}
-for _,name in ipairs({"Utama","Auto Perfection","Auto Klik","Tear Scan","Teleport Area","Log"}) do
+for _,name in ipairs({"Utama","Auto Perfection","Auto Klik","Tear Scan","Teleport Area","Iki Iwak","Log"}) do
     pages[name]=make("Frame",{Name=name,Size=UDim2.fromScale(1,1),BackgroundTransparency=1,Visible=false},content)
 end
 local hub={screen=screen,alive=true,values={},tearLoaded=false}
 local lampOff=Color3.fromRGB(100,100,110)
 local pandaLamp=make("Frame",{Name="TearStatus",Size=UDim2.fromOffset(13,13),Position=UDim2.new(1,-15,0,2),BackgroundColor3=lampOff,BorderSizePixel=0,ZIndex=5},panda)
 make("UICorner",{CornerRadius=UDim.new(1,0)},pandaLamp)
+pandaLamp.Visible=false -- Minimized hub shows only the panda icon; header status remains.
 local headerLamp=make("Frame",{Name="TearStatus",Size=UDim2.fromOffset(12,12),Position=UDim2.new(1,-108,0,17),BackgroundColor3=lampOff,BorderSizePixel=0},window)
 make("UICorner",{CornerRadius=UDim.new(1,0)},headerLamp)
 hub.setTearLamp=function(color)
@@ -63,7 +64,7 @@ local function show(name)
     for key,page in pairs(pages) do page.Visible=key==name end
     for key,button in pairs(buttons) do button.BackgroundColor3=key==name and purple or soft end
 end
-for index,name in ipairs({"Utama","Auto Perfection","Auto Klik","Tear Scan","Teleport Area","Log"}) do
+for index,name in ipairs({"Utama","Auto Perfection","Auto Klik","Tear Scan","Teleport Area","Iki Iwak","Log"}) do
     local destination=name
     local button=make("TextButton",{Size=UDim2.new(1,-12,0,38),Position=UDim2.fromOffset(6,8+(index-1)*45),Text=name,TextSize=13,Font=Enum.Font.Gotham,TextColor3=white,BackgroundColor3=soft,BorderSizePixel=0},sidebar)
     make("UICorner",{CornerRadius=UDim.new(0,6)},button)
@@ -72,6 +73,7 @@ for index,name in ipairs({"Utama","Auto Perfection","Auto Klik","Tear Scan","Tel
 end
 local stopAll=make("TextButton",{Size=UDim2.new(1,-12,0,36),Position=UDim2.new(0,6,1,-44),Text="STOP SEMUA",TextSize=13,BackgroundColor3=Color3.fromRGB(133,42,66),TextColor3=white},sidebar)
 local function stopModules()
+    if hub.stopToast then hub.stopToast() end
     if hub.stopClick then hub.stopClick() end
     if hub.stopFishing then hub.stopFishing() end
     if hub.stopTear then hub.stopTear() end
@@ -1321,3 +1323,141 @@ local ok, err = pcall(runFishing, pages["Auto Perfection"])
 if not ok then hub.log("ERROR FISH", tostring(err)) end
 styleModule(pages["Auto Perfection"])
 hub.log("HUB", "Buka Tear Scan dan aktifkan monitor. START RUTE memindahkan karakter; Teleport ke Tear memakai target yang masih terbaca.")
+
+-- Standalone Iki Iwak module, adapted from confirmed preview 12.
+do
+local iwakPage = pages["Iki Iwak"]
+label(iwakPage,"IKI IWAK | Notifikasi tangkapan",8,32)
+label(iwakPage,"Ganti gambar notifikasi tangkapanmu dengan iki iwak :, nama berwarna dan ikon kecil. Maksimal 10 baris, masing-masing 6 detik. Tanda ! dan model pemain lain tidak diubah.",48,100)
+local iwakStatus = label(iwakPage,"Status: NONAKTIF",160,45)
+local iwakStart = make("TextButton",{Text="AKTIFKAN",Size=UDim2.fromOffset(190,38),Position=UDim2.fromOffset(8,220),BackgroundColor3=purple,TextColor3=white,Font=Enum.Font.Gotham,TextSize=14},iwakPage)
+local iwakStop = make("TextButton",{Text="NONAKTIFKAN",Size=UDim2.fromOffset(190,38),Position=UDim2.fromOffset(210,220),BackgroundColor3=soft,TextColor3=white,Font=Enum.Font.Gotham,TextSize=14},iwakPage)
+local function startIwak()
+if not hub.alive or hub.stopToast then return end
+-- Replaces only the local Small Notification. World models, logger and ! unchanged.
+local P = game:GetService("Players").LocalPlayer
+local G = P and P:FindFirstChildOfClass("PlayerGui")
+local N = G and G:FindFirstChild("Small Notification")
+local D = N and N:FindFirstChild("Display")
+local C = D and D:FindFirstChild("Container")
+local I = C and C:FindFirstChild("ItemName")
+local R = C and C:FindFirstChild("Rarity")
+local V = D and D:FindFirstChild("VectorFrame")
+local image = V and V:FindFirstChild("Vector")
+if not D or not I or not I:IsA("TextLabel") then warn("[TOAST12] Observed notification unavailable") return end
+if G:FindFirstChild("DNA_NameOnly08") or G:FindFirstChild("DNA_NameOnly09") or G:FindFirstChild("DNA_Toast10") then
+    warn("[TOAST12] Stop the previous preview first, then run once") return
+end
+local active, pending, order = true, false, 0
+local originalVisible = D.Visible
+local connections, rows = {}, {}
+local ui = Instance.new("ScreenGui")
+ui.Name = "DNA_Toast10"
+ui.ResetOnSpawn = false
+ui.DisplayOrder = 50
+ui.Parent = G
+-- Controls live in the Iki Iwak hub page.
+local stack = Instance.new("Frame")
+stack.Name = "CatchToasts"
+stack.AnchorPoint = Vector2.new(0.5,0)
+stack.Position = UDim2.new(0.5,0,0,65)
+stack.Size = UDim2.new(0.88,0,0,390)
+stack.BackgroundTransparency = 1
+stack.Parent = ui
+local limit = Instance.new("UISizeConstraint")
+limit.MaxSize = Vector2.new(430,390)
+limit.Parent = stack
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0,5)
+layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = stack
+local function escape(s)
+    return (s:gsub("&","&amp;"):gsub("<","&lt;"):gsub(">","&gt;"))
+end
+local function addToast()
+    if not active then return end
+    -- Capture immediately: do not merge rapid ItemName changes.
+    local capturedName = I.Text
+    local capturedImage = image and image:IsA("ImageLabel") and image.Image or ""
+    local capturedColor = R and R:IsA("TextLabel") and R.TextColor3 or Color3.fromRGB(105,205,255)
+    task.defer(function()
+        if not active then return end
+        local name = capturedName:gsub("%s*%([^()]*kg%)%s*$", "")
+        if name == "" then return end
+        local color = Color3.fromRGB(105,205,255)
+        if R and R:IsA("TextLabel") then
+            local c = capturedColor
+            if math.max(c.R,c.G,c.B)-math.min(c.R,c.G,c.B) > 0.12 then color = c end
+        end
+        order += 1
+        local row = Instance.new("Frame")
+        row.Name = "Catch"
+        row.LayoutOrder = order
+        row.Size = UDim2.new(1,-4,0,32)
+        row.BackgroundColor3 = Color3.fromRGB(28,40,53)
+        row.BackgroundTransparency = 0.18
+        row.BorderSizePixel = 0
+        row.Parent = stack
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0,5)
+        corner.Parent = row
+        local border = Instance.new("UIStroke")
+        border.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        border.Color = color
+        border.Thickness = 1.5
+        border.Parent = row
+        local text = Instance.new("TextLabel")
+        text.BackgroundTransparency = 1
+        text.Position = UDim2.fromOffset(10,0)
+        text.Size = UDim2.new(1,-57,1,0)
+        text.TextColor3 = Color3.fromRGB(250,250,255)
+        text.Font = Enum.Font.Gotham
+        text.TextSize = 17
+        text.TextWrapped = true
+        text.TextStrokeTransparency = 1
+        text.RichText = true
+        text.Text = 'iki iwak : <font color="#' .. color:ToHex() .. '">' .. escape(name) .. '</font>'
+        text.Parent = row
+        local icon = Instance.new("ImageLabel")
+        icon.BackgroundTransparency = 1
+        icon.AnchorPoint = Vector2.new(1,0.5)
+        icon.Position = UDim2.new(1,-9,0.5,0)
+        icon.Size = UDim2.fromOffset(30,30)
+        icon.ScaleType = Enum.ScaleType.Fit
+        icon.Image = capturedImage
+        icon.Parent = row
+        table.insert(rows,row)
+        while #rows > 10 do table.remove(rows,1):Destroy() end
+        task.delay(6,function()
+            if not active then return end
+            local index = table.find(rows,row)
+            if index then table.remove(rows,index) row:Destroy() end
+        end)
+        print("[TOAST12] SHOW | " .. name)
+    end)
+end
+local function finish()
+    if not active then return end
+    active = false
+    for _, c in ipairs(connections) do c:Disconnect() end
+    pcall(function() D.Visible = originalVisible end)
+    ui:Destroy()
+    hub.stopToast = nil
+    iwakStatus.Text = "Status: NONAKTIF"
+    hub.log("IKI IWAK","Nonaktif. Visibilitas notifikasi bawaan dipulihkan.")
+end
+hub.stopToast = finish
+iwakStatus.Text = "Status: AKTIF"
+table.insert(connections,I:GetPropertyChangedSignal("Text"):Connect(addToast))
+table.insert(connections,D:GetPropertyChangedSignal("Visible"):Connect(function()
+    if active and D.Visible then D.Visible = false end
+end))
+D.Visible = false
+hub.log("IKI IWAK","Aktif hingga NONAKTIFKAN, STOP SEMUA, atau X. Maksimal 10 baris.")
+end
+iwakStart.Activated:Connect(startIwak)
+iwakStop.Activated:Connect(function() if hub.stopToast then hub.stopToast() end end)
+
+end
+
