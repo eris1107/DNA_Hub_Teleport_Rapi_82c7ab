@@ -87,24 +87,50 @@ local function stopModules()
     hub.log("HUB","STOP semua diminta. Tunggu proses berhenti sebelum mulai lagi.")
 end
 stopAll.Activated:Connect(stopModules)
-minimize.Activated:Connect(function() window.Visible=false; panda.Visible=true end)
-panda.Activated:Connect(function() panda.Visible=false; window.Visible=true end)
+-- UI-only: keep panda visible in both states; dragging does not toggle panel.
+panda.Visible=true
+panda.Active=true
 local dragConnections={}
-local dragging=false
-local dragOrigin, windowOrigin
-header.InputBegan:Connect(function(input)
-    if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
-        dragging=true; dragOrigin=input.Position; windowOrigin=window.Position
-    end
+local drag=nil
+local suppressUntil=0
+minimize.Activated:Connect(function() window.Visible=false end)
+panda.Activated:Connect(function()
+    if (drag and drag.moved) or os.clock()<suppressUntil then return end
+    window.Visible=not window.Visible
 end)
+local function attachDrag(handle,target)
+    table.insert(dragConnections,handle.InputBegan:Connect(function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+            drag={input=input,target=target,start=input.Position,origin=target.Position,moved=false}
+        end
+    end))
+end
+attachDrag(header,window)
+attachDrag(panda,panda)
 table.insert(dragConnections,UIS.InputChanged:Connect(function(input)
-    if dragging and (input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch) then
-        local delta=input.Position-dragOrigin
-        window.Position=UDim2.new(windowOrigin.X.Scale,windowOrigin.X.Offset+delta.X,windowOrigin.Y.Scale,windowOrigin.Y.Offset+delta.Y)
-    end
+    local d=drag
+    if not d then return end
+    if d.input.UserInputType==Enum.UserInputType.Touch then
+        if input~=d.input then return end
+    elseif input.UserInputType~=Enum.UserInputType.MouseMovement then return end
+    local delta=input.Position-d.start
+    if not d.moved and delta.Magnitude<6 then return end
+    d.moved=true
+    if d.target==panda then suppressUntil=os.clock()+0.35 end
+    local p=d.origin
+    d.target.Position=UDim2.new(p.X.Scale,p.X.Offset+delta.X,p.Y.Scale,p.Y.Offset+delta.Y)
 end))
 table.insert(dragConnections,UIS.InputEnded:Connect(function(input)
-    if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=false end
+    local d=drag
+    if not d then return end
+    if input==d.input or (d.input.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseButton1) then
+        if d.moved and d.target==panda then suppressUntil=os.clock()+0.35 end
+        drag=nil
+    end
+end))
+table.insert(dragConnections,UIS.WindowFocusReleased:Connect(function()
+    if drag and drag.moved and drag.target==panda then suppressUntil=os.clock()+0.35 end
+    drag=nil
 end))
 close.Activated:Connect(function()
     if hub.canCloseLogger then
