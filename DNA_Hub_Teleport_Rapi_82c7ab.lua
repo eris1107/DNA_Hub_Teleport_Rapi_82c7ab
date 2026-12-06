@@ -94,10 +94,32 @@ local dragConnections={}
 local drag=nil
 local suppressUntil=0
 minimize.Activated:Connect(function() window.Visible=false end)
-panda.Activated:Connect(function()
-    if (drag and drag.moved) or os.clock()<suppressUntil then return end
-    window.Visible=not window.Visible
-end)
+-- Read press/release directly: native drag can consume TextButton.Activated.
+local pandaPress=nil
+table.insert(dragConnections,panda.InputBegan:Connect(function(input)
+    if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+        pandaPress={input=input,start=input.Position,icon=panda.AbsolutePosition,moved=false}
+    end
+end))
+table.insert(dragConnections,UIS.InputChanged:Connect(function(input)
+    local p=pandaPress
+    if not p then return end
+    if p.input.UserInputType==Enum.UserInputType.Touch then
+        if input~=p.input then return end
+    elseif input.UserInputType~=Enum.UserInputType.MouseMovement then return end
+    if (input.Position-p.start).Magnitude>6 or (panda.AbsolutePosition-p.icon).Magnitude>6 then p.moved=true end
+end))
+table.insert(dragConnections,UIS.InputEnded:Connect(function(input)
+    local p=pandaPress
+    if not p then return end
+    if input~=p.input and not (p.input.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseButton1) then return end
+    pandaPress=nil
+    if not p.moved and (panda.AbsolutePosition-p.icon).Magnitude<=6 then
+        window.Visible=not window.Visible
+    end
+end))
+table.insert(dragConnections,UIS.WindowFocusReleased:Connect(function() pandaPress=nil end))
+print("[PANDA21] Direct click/release handler installed")
 local function attachDrag(handle,target)
     table.insert(dragConnections,handle.InputBegan:Connect(function(input)
         if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
@@ -106,7 +128,34 @@ local function attachDrag(handle,target)
     end))
 end
 attachDrag(header,window)
-attachDrag(panda,panda)
+-- Native UI drag, independent of mouse movement listeners.
+panda.ZIndex=100
+local nativeDragOK,nativeDragError=pcall(function()
+    local detector=Instance.new("UIDragDetector")
+    detector.Name="PandaNativeDrag20"
+    detector.Parent=panda
+    local startPosition=nil
+    table.insert(dragConnections,detector.DragStart:Connect(function()
+        startPosition=panda.Position
+    end))
+    table.insert(dragConnections,detector.DragContinue:Connect(function()
+        if startPosition and panda.Position~=startPosition then
+            suppressUntil=os.clock()+0.4
+        end
+    end))
+    table.insert(dragConnections,detector.DragEnd:Connect(function()
+        if startPosition and panda.Position~=startPosition then
+            suppressUntil=os.clock()+0.4
+        end
+        startPosition=nil
+    end))
+end)
+if not nativeDragOK then
+    warn("[PANDA20] Native drag unavailable: "..tostring(nativeDragError))
+    attachDrag(panda,panda)
+else
+    print("[PANDA20] Native UI drag installed")
+end
 table.insert(dragConnections,UIS.InputChanged:Connect(function(input)
     local d=drag
     if not d then return end
