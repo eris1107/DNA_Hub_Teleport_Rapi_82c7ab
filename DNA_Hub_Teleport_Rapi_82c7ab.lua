@@ -209,6 +209,7 @@ local destinations = {
     {"Underwater", -3141.325, -642.977, -10447.790},
     {"Cooper Canyon Luar", -4149.375, 7.947, 622.095},
     {"Cooper Canyon Dalam", -4074.773, -547.175, 526.702},
+    {"Glacial Serpent", 876.697, 3.878, 3771.281},
     
     }
 local areaPage = pages["Teleport Area"]
