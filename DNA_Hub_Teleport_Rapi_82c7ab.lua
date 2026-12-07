@@ -195,8 +195,8 @@ local function label(parent,text,y,height)
 end
 label(pages.Utama,"DNA by Panda | Hub V1",8,30)
 label(pages.Utama,"Auto Perfection\nCharge ambang 0.999, auto reel, delay 0–10 detik, jeda cutscene berbasis kamera. Tetap menggunakan input mouse PC.",48,90)
-label(pages.Utama,"Tear Scan\nPemantau Tear yang terbaca di klien, lampu notifikasi, dan rute 21 titik. START RUTE memindahkan karakter; tidak mengoleksi otomatis.",145,100)
-label(pages.Utama,"Jangan jalankan rute dan memancing bersamaan. Minimize panel tidak menghentikan proses. X menghentikan modul lalu menutup hub. Tampilan sentuh tidak menjamin auto-fishing HP bekerja.",255,100)
+label(pages.Utama,"Auto Anomaly\nAUTO awalnya OFF. Saat ON: jeda aktivitas, simpan posisi, cari Tear, Inspect sesuai durasi prompt, konfirmasi Found milikmu, lalu pulang.",145,100)
+label(pages.Utama,"Auto Anomaly menjeda mancing/Auto Klik saat bertugas. STOP membatalkan tanpa teleport/resume terlambat; PULANG MANUAL tersedia. Minimize tidak menghentikan proses. X menutup hub. Tampilan sentuh tidak menjamin auto-fishing HP bekerja.",255,100)
 
 -- Six explicit destinations supplied by the user. These are character-center coordinates.
 -- This menu does not change the existing Tear scan route or its reference points.
@@ -324,6 +324,7 @@ unitButton.Activated:Connect(function()
     unitButton.Text=unitMS and "Unit: ms (milidetik)" or "Unit: s (detik)"
 end)
 hub.stopClick=function()
+    hub.clickEpoch=(hub.clickEpoch or 0)+1
     clickStop=true
     if clickRunning then pcall(mouse1release) end
     marker.Visible=false
@@ -368,6 +369,7 @@ local function startAutoClick()
         clickStatus.Text="Jeda harus 0.01–3600 s atau 10–3600000 ms."; return
     end
     local countPerSequence=doubleMode and 2 or 1
+    hub.clickEpoch=(hub.clickEpoch or 0)+1
     clickRunning=true; clickStop=false
     task.spawn(function()
         local ok,err=pcall(function()
@@ -406,6 +408,14 @@ local function startAutoClick()
         clickStatus.Text=ok and "Auto Klik berhenti." or "Error: "..tostring(err)
         hub.log("KLIK",clickStatus.Text)
     end)
+end
+hub.pauseClickForTear=function()
+    local was=clickRunning
+    if was then hub.stopClick() end
+    return was,hub.clickEpoch or 0
+end
+hub.resumeClickAfterTear=function(token)
+    if hub.alive and token==(hub.clickEpoch or 0) and not clickRunning then startAutoClick() end
 end
 clickStart.Activated:Connect(startAutoClick)
 local clickShortcut=UIS.InputBegan:Connect(function(input,processed)
@@ -729,6 +739,7 @@ local function cast()
     return true
 end
 local function stopFishing()
+    hub.fishingEpoch=(hub.fishingEpoch or 0)+1
     cancelled = true
     disconnectCharge()
     pcall(mouse1release)
@@ -736,7 +747,7 @@ local function stopFishing()
 end
 hub.stopFishing = stopFishing
 stop.Activated:Connect(stopFishing)
-start.Activated:Connect(function()
+local function startFishing()
     if not hub.alive then return end
     if running then return end
     if hub.clickRunning and hub.clickRunning() then
@@ -752,6 +763,7 @@ start.Activated:Connect(function()
     end
     if reelActive() then report("Tunggu tarikan saat ini selesai sebelum START."); return end
     for _, apply in pairs(applySettings) do apply() end
+    hub.fishingEpoch=(hub.fishingEpoch or 0)+1
     running, cancelled = true, false
     scenePending = false
     task.spawn(function()
@@ -834,564 +846,397 @@ start.Activated:Connect(function()
         if not ok then report(tostring(err)) else report("Dihentikan.") end
         print("[DNA V5] Berhenti | Total tahap tarikan berakhir:", cycles)
     end)
-end)
+end
+hub.pauseFishingForTear=function()
+    local was=running
+    if was then stopFishing() end
+    return was,hub.fishingEpoch or 0
+end
+hub.resumeFishingAfterTear=function(token)
+    if hub.alive and token==(hub.fishingEpoch or 0) and not running then startFishing() end
+end
+start.Activated:Connect(startFishing)
 print("[DNA V5] DNA by Panda siap.")
 
 end
 
 local function runTear(host)
--- Tear monitor + manual START route scan.
--- Moves the local character; no automatic collection or anti-cheat bypass.
-
+-- Auto Anomaly v1: client-visible targets, real prompt hold duration, fresh local Found confirmation.
+-- No collection remotes, instant-prompt helpers, noclip, or anti-cheat bypass.
 local W = game:GetService("Workspace")
 local Players = game:GetService("Players")
-local H = game:GetService("HttpService")
-local player = Players.LocalPlayer
-local parent = player and player:FindFirstChildOfClass("PlayerGui")
-if not parent then
-    warn("TEAR_MAP | Karakter/UI belum siap.")
-    return
-end
-
-local UI_NAME = "TearMapMonitor"
-if parent:FindFirstChild(UI_NAME) then
-    warn("TEAR_MAP | Pemantau ini masih ada. Tekan STOP dahulu.")
-    return
-end
-
+local Chat = game:GetService("TextChatService")
+local localPlayer = Players.LocalPlayer
+local gui = localPlayer:WaitForChild("PlayerGui")
 local points = {
-    {"Fisherman", 43.6, 9.9, 2813.2},
-    {"Kohana", -643.8, 16.0, 627.4},
-    {"Stringray", -2043.6, 5.8, -587.4},
-    {"Coral", -2794.4, 9.3, 2094.1},
-    {"Tropical", -2038.5, 6.3, 3666.0},
-    {"Crater", 974.1, 7.4, 4892.2},
-    {"Highwind", 469.3, 1897.9, -5666.4},
-    {"Pirate Cove", 3330.6, 4.2, 3540.4},
-    {"Gloomcamp", 5827.2, -860.2, 12328.3},
-    {"Planetary Obser", 385.3, 3.3, 2147.3},
-    {"Cloudstone Temple", 287.7, 690.1, -5573.2},
-    {"Lava Basin", 1022.5, 85.9, -10243.9},
-    {"Ancient Jungle", 1313.1, 7.8, -177.6},
-    {"Esoteric Groove", 2425.7, -1150.3, 1299.0},
-    {"Esoteric", 3195.0, -1302.7, 1457.4},
-    {"Canyoon Mines", -4166.6, -554.2, 534.8},
-    {"Underwater", -3183.4, -636.6, -10232.1},
-    {"Ancient Ruin", 6050.2, -553.0, 4444.1},
-    {"Elemental", -664.6, 4.2, 5155.2},
-    {"Ruang Tahta", -1235.2, -853.1, 5502.5},
-    {"Cooper Canyon", -4145.0, 7.9, 617.4},
+ {"Fisherman",43.6,9.9,2813.2},{"Kohana",-643.8,16,627.4},
+ {"Stringray",-2043.6,5.8,-587.4},{"Coral",-2794.4,9.3,2094.1},
+ {"Tropical",-2038.5,6.3,3666},{"Crater",974.1,7.4,4892.2},
+ {"Highwind",469.3,1897.9,-5666.4},{"Pirate Cove",3330.6,4.2,3540.4},
+ {"Gloomcamp",5827.2,-860.2,12328.3},{"Planetary Obser",385.3,3.3,2147.3},
+ {"Cloudstone Temple",287.7,690.1,-5573.2},{"Lava Basin",1022.5,85.9,-10243.9},
+ {"Ancient Jungle",1313.1,7.8,-177.6},{"Esoteric Groove",2425.7,-1150.3,1299},
+ {"Esoteric",3195,-1302.7,1457.4},{"Canyoon Mines",-4166.6,-554.2,534.8},
+ {"Underwater",-3183.4,-636.6,-10232.1},{"Ancient Ruin",6050.2,-553,4444.1},
+ {"Elemental",-664.6,4.2,5155.2},{"Ruang Tahta",-1235.2,-853.1,5502.5},
+ {"Cooper Canyon",-4145,7.9,617.4},
 }
-
-for _, point in ipairs(points) do
-    point.position = Vector3.new(point[2], point[3], point[4])
+local panel = make("Frame",{Name="TearModule",Size=UDim2.fromOffset(430,300),BackgroundColor3=dark,BorderSizePixel=0},host)
+make("UICorner",{CornerRadius=UDim.new(0,10)},panel)
+label(panel,"AUTO ANOMALY | DNA by Panda",8,28)
+local state = label(panel,"AUTO OFF. SCAN MANUAL tersedia untuk pemeriksaan awal.",40,54)
+local detail = label(panel,"SCAN MANUAL hanya mencari dan pulang. AUTO mencari, Inspect, lalu pulang.",98,46)
+local autoButton = make("TextButton",{Text="AUTO ANOMALY: OFF",Size=UDim2.fromOffset(414,34),Position=UDim2.fromOffset(8,150),BackgroundColor3=purple,TextColor3=white,TextSize=14},panel)
+local manualButton = make("TextButton",{Text="SCAN MANUAL (tanpa mengambil)",Size=UDim2.fromOffset(414,30),Position=UDim2.fromOffset(8,190),BackgroundColor3=soft,TextColor3=white,TextSize=12},panel)
+local homeButton = make("TextButton",{Text="PULANG MANUAL (jika dibatalkan)",Size=UDim2.fromOffset(414,28),Position=UDim2.fromOffset(8,226),BackgroundColor3=soft,TextColor3=white,TextSize=12},panel)
+local stopButton = make("TextButton",{Text="STOP MONITOR ANOMALY",Size=UDim2.fromOffset(414,28),Position=UDim2.fromOffset(8,260),BackgroundColor3=Color3.fromRGB(133,42,66),TextColor3=white,TextSize=12},panel)
+local running,armed,busy = true,false,false
+local generation,lastTrip,lastNotice = 0,-math.huge,-math.huge
+local job,anchor,heldPrompt,lastFound
+local links = {}
+local ignored = setmetatable({}, {__mode="k"})
+local watched = setmetatable({}, {__mode="k"})
+local beginTrip
+local function say(text)
+ if panel.Parent then state.Text=text end
+ hub.log("TEAR AUTO",text)
 end
-
-local statusLabel
-local started = os.clock()
-local running = true
-local reason = "MANUAL"
-local previous = {}
-local first = true
-local reports = 0
-
-local function round(n)
-    return math.round(n * 10) / 10
+local function connect(signal,fn)
+ local c=signal:Connect(fn);links[#links+1]=c;return c
 end
-
-local function log(kind, data)
-    data = data or {}
-    data.kind = kind
-    data.seconds = math.floor(os.clock() - started)
-    local ok, text = pcall(function()
-        return H:JSONEncode(data)
-    end)
-    if ok then print("TEAR_MAP | " .. text); hub.log("TEAR", text) end
+local function aliveCharacter(character)
+ if not character then return false end
+ local hum=character and character:FindFirstChildOfClass("Humanoid")
+ return localPlayer.Character==character and character.Parent~=nil and hum and hum.Health>0 and character:FindFirstChild("HumanoidRootPart")
 end
-
-local function nearest(position)
-    local name, distance
-    for _, point in ipairs(points) do
-        local d = (position - point.position).Magnitude
-        if not distance or d < distance then
-            name, distance = point[1], d
-        end
-    end
-    return name, distance
+local function releasePrompt()
+ local prompt=heldPrompt;heldPrompt=nil
+ if prompt then pcall(function() prompt:InputHoldEnd() end) end
 end
-
+local function valid(current)
+ return running and hub.alive and panel.Parent and current.generation==generation and aliveCharacter(current.character)
+end
+local function check(current)
+ if not valid(current) then error("DIBATALKAN / karakter berubah atau mati",0) end
+end
+local function waitSafe(current,seconds)
+ local untilAt=os.clock()+seconds
+ repeat check(current);task.wait(0.1) until os.clock()>=untilAt
+ check(current)
+end
 local function positionOf(object)
-    if object:IsA("BasePart") then
-        return object.Position
-    elseif object:IsA("Model") then
-        return object:GetPivot().Position
-    elseif object:IsA("Attachment") then
-        return object.WorldPosition
-    end
+ if object:IsA("BasePart") then return object.Position end
+ if object:IsA("Model") then return object:GetPivot().Position end
+ if object:IsA("Attachment") then return object.WorldPosition end
 end
-
-local function report(kind, position)
-    local name, distance = nearest(position)
-    reports = reports + 1
-    log(kind, {
-        nearest_reference = name,
-        reference_distance = round(distance),
-        x = round(position.X),
-        y = round(position.Y),
-        z = round(position.Z),
-    })
+local function targetPosition(object)
+ local folder=W:FindFirstChild("AnomalyTears")
+ if not object or not folder or not object:IsDescendantOf(folder) then return nil end
+ local ok,value=pcall(positionOf,object)
+ return ok and value or nil
 end
-
-local gui = hub.screen
-
-local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(260, 215)
-panel.Position = UDim2.new(0, 12, 0.5, -75)
-panel.BackgroundColor3 = Color3.fromRGB(29, 24, 40)
-panel.BorderSizePixel = 0
-panel.Parent = host
-panel.Name = "TearModule"
-panel.Position = UDim2.fromOffset(0, 0)
-panel.Size = UDim2.fromOffset(430, 300)
-local corner = Instance.new("UICorner")
-corner.CornerRadius = UDim.new(0, 10)
-corner.Parent = panel
-
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -44, 0, 28)
-title.Position = UDim2.fromOffset(10, 2)
-title.BackgroundTransparency = 1
-title.Text = "DNA by Panda"
-title.Font = Enum.Font.GothamBold
-title.TextSize = 13
-title.TextColor3 = Color3.fromRGB(225, 205, 255)
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = panel
-
-local minimize = Instance.new("TextButton")
-minimize.Size = UDim2.fromOffset(28, 24)
-minimize.Position = UDim2.new(1, -34, 0, 4)
-minimize.BackgroundColor3 = Color3.fromRGB(65, 48, 85)
-minimize.TextColor3 = Color3.new(1, 1, 1)
-minimize.TextSize = 18
-minimize.Text = "-"
-minimize.Parent = panel
-
-local panda = Instance.new("TextButton")
-panda.Size = UDim2.fromOffset(44, 44)
-panda.Position = panel.Position
-panda.BackgroundColor3 = Color3.fromRGB(45, 32, 62)
-panda.Text = "🐼"
-panda.TextSize = 28
-panda.Visible = false
-panda.Parent = gui
-local pandaCorner = Instance.new("UICorner")
-pandaCorner.CornerRadius = UDim.new(1, 0)
-pandaCorner.Parent = panda
-
-local button = Instance.new("TextButton")
-button.Size = UDim2.new(1, -16, 0, 25)
-button.Position = UDim2.new(0, 8, 1, -32)
-button.Text = "STOP"
-button.TextSize = 12
-button.BackgroundColor3 = Color3.fromRGB(125, 38, 65)
-button.TextColor3 = Color3.new(1, 1, 1)
-button.Parent = panel
-
-statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -16, 0, 80)
-statusLabel.Position = UDim2.fromOffset(8, 31)
-statusLabel.BackgroundTransparency = 1
-statusLabel.TextColor3 = Color3.new(1, 1, 1)
-statusLabel.Font = Enum.Font.Gotham
-statusLabel.TextSize = 11
-statusLabel.TextWrapped = true
-statusLabel.Text = "Menunggu Tear yang tersedia di klien..."
-statusLabel.Parent = panel
--- Lampu notifikasi terpisah dari detektor jarak.
-local notificationConnections = {}
-local lamp = Instance.new("Frame")
-lamp.Name = "LampuNotifikasi"
-lamp.Size = UDim2.fromOffset(12, 12)
-lamp.Position = UDim2.new(1, -54, 0, 10)
-lamp.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
-lamp.BorderSizePixel = 0
-lamp.Parent = panel
-local lampCorner = Instance.new("UICorner", lamp)
-lampCorner.CornerRadius = UDim.new(1, 0)
-title.Size = UDim2.new(1, -70, 0, 28)
-local smallLamp = lamp:Clone()
-smallLamp.Position = UDim2.new(1, -13, 0, 1)
-smallLamp.Parent = panda
-local TextChatService = game:GetService("TextChatService")
-local watchedText = setmetatable({}, {__mode = "k"})
-local function notificationConnect(signal, callback)
-    table.insert(notificationConnections, signal:Connect(callback))
+local function nearestTarget(includeIgnored)
+ local folder=W:FindFirstChild("AnomalyTears")
+ local character=localPlayer.Character
+ local root=character and character:FindFirstChild("HumanoidRootPart")
+ if not folder or not root then return nil end
+ local best,distance
+ for _,object in ipairs(folder:GetDescendants()) do
+  local ancestor=object.Parent
+  local nested=false
+  while ancestor and ancestor~=folder do
+   if ancestor:IsA("Model") then nested=true;break end
+   ancestor=ancestor.Parent
+  end
+  if not nested and (includeIgnored or not ignored[object] or ignored[object]<os.clock()) then
+   local p=targetPosition(object)
+   if p then
+    local d=(root.Position-p).Magnitude
+    if not distance or d<distance then best,distance=object,d end
+   end
+  end
+ end
+ return best,distance
 end
-local function hasWord(text, words)
-    for _, word in ipairs(words) do
-        if string.find(text, word, 1, true) then return true end
-    end
-    return false
+local function promptPosition(prompt)
+ local parent=prompt.Parent
+ if parent then return positionOf(parent) end
 end
-local function readNotification(raw)
-    if not running or type(raw) ~= "string" then return end
-    local text = string.lower(raw:gsub("<[^>]->", ""))
-    if not string.find(text, "tear", 1, true) then return end
-    local color
-    if hasWord(text, {"found an anomaly tear", "anomaly tear gave you", "collected", "claimed", "picked up", "diambil", "mengambil", "dikumpulkan"}) then
-        color = Color3.fromRGB(220, 40, 45)
-    elseif hasWord(text, {"has opened", "spawn", "appeared", "muncul"}) then
-        color = Color3.fromRGB(0, 210, 80)
-    end
-    if color then
-        lamp.BackgroundColor3 = color
-        smallLamp.BackgroundColor3 = color
-        hub.setTearLamp(color)
-    end
+local function findPrompt(target)
+ local candidates={}
+ for _,object in ipairs(target:GetDescendants()) do
+  if object:IsA("ProximityPrompt") then candidates[#candidates+1]=object end
+ end
+ local result
+ for _,prompt in ipairs(candidates) do
+  local description=string.lower(prompt.ObjectText.." "..prompt.ActionText)
+  if prompt.Enabled and string.find(description,"inspect",1,true) then
+   if result then error("Lebih dari satu prompt Inspect; dibatalkan agar tidak salah interaksi",0) end
+   result=prompt
+  end
+ end
+ return result
 end
-local function textVisible(object)
-    local ancestor = object
-    while ancestor and ancestor ~= parent do
-        if ancestor:IsA("GuiObject") and not ancestor.Visible then return false end
-        if ancestor:IsA("ScreenGui") and not ancestor.Enabled then return false end
-        ancestor = ancestor.Parent
-    end
-    return ancestor == parent
+local function returnHome(saved)
+ if not saved or not aliveCharacter(saved.character) then return false,"Karakter berubah/mati; tidak memindahkan karakter baru" end
+ local camera=W.CurrentCamera
+ if camera and camera.CameraType==Enum.CameraType.Scriptable then return false,"Cutscene masih aktif; gunakan PULANG MANUAL setelah selesai" end
+ saved.character:PivotTo(saved.pivot)
+ task.wait(0.3)
+ if not aliveCharacter(saved.character) then return false,"Karakter berubah saat pulang" end
+ local root=saved.character:FindFirstChild("HumanoidRootPart")
+ if (root.Position-saved.rootPosition).Magnitude>8 then return false,"Posisi pulang belum diterima game" end
+ if camera and camera==saved.camera then camera.CFrame=saved.cameraFrame;camera.Focus=saved.cameraFocus end
+ return true
 end
-local function watchText(object, isNew)
-    if object:IsDescendantOf(gui) or watchedText[object] then return end
-    if not (object:IsA("TextLabel") or object:IsA("TextButton")) then return end
-    watchedText[object] = true
-    local function inspect()
-        if running and object:IsDescendantOf(parent) and textVisible(object) then
-            readNotification(object.Text)
-        end
-    end
-    local lastVisibleText
-    if not isNew and textVisible(object) then
-        lastVisibleText = object.Text -- Jangan putar ulang riwayat lama.
-    end
-    local function checkChange()
-        if not running or not object:IsDescendantOf(parent) then return end
-        if textVisible(object) then
-            if object.Text ~= lastVisibleText then
-                lastVisibleText = object.Text
-                inspect()
-            end
-        else
-            lastVisibleText = nil
-        end
-    end
-    notificationConnect(object:GetPropertyChangedSignal("Text"), checkChange)
-    notificationConnect(object:GetPropertyChangedSignal("Visible"), checkChange)
-    task.spawn(function()
-        while running and object:IsDescendantOf(parent) do
-            checkChange()
-            task.wait(0.25)
-        end
-    end)
-    if isNew then task.defer(checkChange) end
+local function setArmed(value)
+ armed=value
+ autoButton.Text=value and "AUTO ANOMALY: ON" or "AUTO ANOMALY: OFF"
+ autoButton.BackgroundColor3=value and Color3.fromRGB(35,130,75) or purple
 end
-notificationConnect(parent.DescendantAdded, function(object) watchText(object, true) end)
-for _, object in ipairs(parent:GetDescendants()) do watchText(object, false) end
-local chatOK, chatError = pcall(function()
-    notificationConnect(TextChatService.MessageReceived, function(message)
-        readNotification(message.Text)
-    end)
+local function cancel()
+ setArmed(false);generation=generation+1;releasePrompt()
+ if manualButton.Parent then manualButton.Text="SCAN MANUAL (tanpa mengambil)" end
+ if busy then say("Batal. Interaksi dilepas; tidak teleport/resume otomatis. PULANG MANUAL tersedia.") end
+end
+hub.tearScanning=function() return busy end
+hub.stopTear=function() cancel();running=false;hub.setTearLamp(nil) end
+connect(autoButton.Activated,function()
+ if armed then cancel();return end
+ if busy then say("Tunggu tugas sebelumnya berhenti dahulu.");return end
+ setArmed(true);say("AUTO ON. Menunggu notifikasi baru atau Tear yang terbaca.")
+ local target=nearestTarget()
+ if target and beginTrip then beginTrip("Tear sudah terbaca saat AUTO diaktifkan")
+ elseif lastFound and os.clock()-lastFound.at<120 and beginTrip then beginTrip("Memeriksa ulang lokasi hasil SCAN MANUAL") end
 end)
-if not chatOK then warn("Chat monitor: " .. tostring(chatError)) end
-gui.Parent = parent
-
-local routeButton = Instance.new("TextButton")
-routeButton.Size = UDim2.new(1, -16, 0, 25)
-routeButton.Position = UDim2.new(0, 8, 1, -62)
-routeButton.BackgroundColor3 = Color3.fromRGB(35, 115, 75)
-routeButton.TextColor3 = Color3.new(1, 1, 1)
-routeButton.TextSize = 12
-routeButton.Text = "START"
-routeButton.Parent = panel
-local routeLabel = Instance.new("TextLabel")
-routeLabel.Size = UDim2.new(1, -16, 0, 26)
-routeLabel.Position = UDim2.fromOffset(8, 115)
-routeLabel.BackgroundTransparency = 1
-routeLabel.TextColor3 = Color3.new(1, 1, 1)
-routeLabel.TextSize = 10
-routeLabel.TextWrapped = true
-routeLabel.Text = "Rute siap | jeda 5 detik per titik"
-routeLabel.Parent = panel
-local scanning = false
-local routeGeneration = 0
-hub.tearScanning = function() return scanning end
-hub.stopTear = function()
-    running = false
-    scanning = false
-    routeGeneration = routeGeneration + 1
-    hub.setTearLamp(nil)
+connect(manualButton.Activated,function()
+ if busy then
+  if job and job.manual then cancel() else say("Tunggu tugas AUTO selesai atau matikan AUTO dahulu.") end
+  return
+ end
+ if armed then say("Matikan AUTO dahulu untuk memakai SCAN MANUAL tanpa pengambilan.");return end
+ if beginTrip then beginTrip("SCAN MANUAL awal server",true) end
+end)
+connect(homeButton.Activated,function()
+ if busy then say("Matikan AUTO dan tunggu tugas berhenti dahulu.");return end
+ if (hub.fishingRunning and hub.fishingRunning()) or (hub.clickRunning and hub.clickRunning()) then say("STOP mancing / Auto Klik dahulu sebelum pulang manual.");return end
+ local ok,result,why=pcall(returnHome,anchor)
+ say(ok and result and "Sudah kembali. Mulai mancing secara manual jika diperlukan." or tostring(why or result))
+end)
+connect(stopButton.Activated,function() hub.stopTear() end)
+local function localActor(prefix)
+ prefix=prefix:gsub("^%s+",""):gsub("%s+$","")
+ local function matches(name)
+  name=string.lower(name)
+  if prefix==name then return true end
+  if #prefix>#name and prefix:sub(-#name)==name then
+   local before=prefix:sub(1,#prefix-#name)
+   return not string.find(before,"[%w_]")
+  end
+  return false
+ end
+ if matches(localPlayer.Name) then return true end
+ if not matches(localPlayer.DisplayName) then return false end
+ local display=string.lower(localPlayer.DisplayName)
+ for _,other in ipairs(Players:GetPlayers()) do
+  if other.UserId~=localPlayer.UserId and (string.lower(other.DisplayName)==display or string.lower(other.Name)==display) then return false end
+ end
+ return true
 end
-local selectedTarget = nil
-local function freshTearPosition()
-    local character = player.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not root then return nil end
-    local bestPosition, bestObject, bestDistance
-    local folder = W:FindFirstChild("AnomalyTears")
-    if not folder then return nil end
-    for _, object in ipairs(folder:GetDescendants()) do
-        local okRead, position = pcall(function()
-            if not object:IsDescendantOf(folder) then return nil end
-            local ancestor = object.Parent
-            while ancestor and ancestor ~= folder do
-                if ancestor:IsA("Model") then return nil end
-                ancestor = ancestor.Parent
-            end
-            return positionOf(object)
-        end)
-        if okRead and position then
-            local distance = (position - root.Position).Magnitude
-            if not bestDistance or distance < bestDistance then
-                bestPosition, bestObject, bestDistance = position, object, distance
-            end
-        end
-    end
-    return bestPosition, bestObject
+local function notification(raw,sourceUserId)
+ if not running or type(raw)~="string" then return end
+ local text=string.lower(raw:gsub("<[^>]->",""))
+ local foundAt=string.find(text," found an anomaly tear",1,true)
+ if foundAt then
+  hub.setTearLamp(Color3.fromRGB(220,40,45))
+  if job and job.collecting and os.clock()>=job.holdStarted and (not sourceUserId or sourceUserId==localPlayer.UserId) and localActor(text:sub(1,foundAt-1)) then
+   job.confirmed=true;releasePrompt()
+  end
+  return
+ end
+ if not string.find(text,"anomaly",1,true) or not string.find(text,"tear",1,true) then return end
+ local spawned=false
+ for _,word in ipairs({"has opened","spawn","appeared","muncul"}) do if string.find(text,word,1,true) then spawned=true end end
+ if spawned then
+  hub.setTearLamp(Color3.fromRGB(0,210,80))
+  if sourceUserId then return end -- Do not let other players' typed chat initiate a route.
+  if os.clock()-lastNotice<5 then return end
+  lastNotice=os.clock()
+  if armed and not busy and beginTrip then beginTrip("Notifikasi spawn baru") end
+ end
 end
-local function finishRoute(text)
-    scanning = false
-    routeButton.Text = "START"
-    routeLabel.Text = text
+local function visible(object)
+ local p=object
+ while p and p~=gui do
+  if p:IsA("GuiObject") and not p.Visible then return false end
+  if p:IsA("ScreenGui") and not p.Enabled then return false end
+  p=p.Parent
+ end
+ return p==gui
 end
-notificationConnect(routeButton.Activated, function()
-    if not hub.alive then return end
-    if not scanning and ((hub.fishingRunning and hub.fishingRunning()) or (hub.clickRunning and hub.clickRunning())) then
-        routeLabel.Text = "STOP memancing / Auto Klik dahulu sebelum menjalankan rute."
-        hub.log("TEAR", "Rute diblokir: memancing masih aktif.")
-        return
-    end
-    routeGeneration = routeGeneration + 1
-    if scanning then
-        finishRoute("Rute dijeda, detektor tetap berjalan")
-        return
-    end
-    scanning = true
-    local generation = routeGeneration
-    routeButton.Text = "JEDA RUTE"
-    task.spawn(function()
-        local function active()
-            return running and gui.Parent == parent and scanning and generation == routeGeneration
-        end
-        local function stopIfDetected()
-            local position, object = freshTearPosition()
-            if position then
-                selectedTarget = object
-                report("ROUTE_FOUND", position)
-                finishRoute("Tear terbaca! Perpindahan dihentikan")
-                return true
-            end
-            return false
-        end
-        local routeOK, routeError = pcall(function()
-            for index, point in ipairs(points) do
-                if not active() then return end
-                if stopIfDetected() then return end
-                local character = player.Character
-                local root = character and character:FindFirstChild("HumanoidRootPart")
-                local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-                if not root or not humanoid or humanoid.Health <= 0 then
-                    finishRoute("Karakter belum siap. Klik START setelah siap")
-                    return
-                end
-                routeLabel.Text = string.format("%d/%d: %s", index, #points, point[1])
-                character:PivotTo(CFrame.new(point.position + Vector3.new(0, 5, 0)))
-                log("ROUTE_POINT", {index = index, location = point[1]})
-                local deadline = os.clock() + 5
-                repeat
-                    if not active() then return end
-                    if player.Character ~= character or humanoid.Health <= 0 then
-                        finishRoute("Karakter berubah/mati. Rute dihentikan")
-                        return
-                    end
-                    if stopIfDetected() then return end
-                    task.wait(0.2)
-                until os.clock() >= deadline
-            end
-            if active() then finishRoute("Rute selesai; Tear belum terbaca") end
-        end)
-        if not routeOK and generation == routeGeneration and running then
-            finishRoute("Rute error; lihat Output")
-            warn("TEAR_ROUTE | " .. tostring(routeError))
-        end
-    end)
-end)
-
-local teleportButton = Instance.new("TextButton")
-teleportButton.Size = UDim2.new(1, -16, 0, 36)
-teleportButton.Position = UDim2.fromOffset(8, 165)
-teleportButton.BackgroundColor3 = Color3.fromRGB(117, 77, 195)
-teleportButton.TextColor3 = Color3.new(1, 1, 1)
-teleportButton.TextSize = 13
-teleportButton.Text = "TELEPORT KE TEAR"
-teleportButton.Parent = panel
-routeLabel.Size = UDim2.new(1, -16, 0, 42)
-notificationConnect(teleportButton.Activated, function()
-    if not running or not hub.alive then return end
-    if (hub.fishingRunning and hub.fishingRunning()) or (hub.clickRunning and hub.clickRunning()) then
-        routeLabel.Text = "STOP memancing / Auto Klik sebelum teleport."
-        return
-    end
-    local target = selectedTarget
-    local folder = W:FindFirstChild("AnomalyTears")
-    if not target or not folder or not target:IsDescendantOf(folder) then
-        selectedTarget = nil
-        routeLabel.Text = "Target sudah hilang / belum ditemukan. Tunggu detektor atau scan lagi."
-        hub.log("TEAR", routeLabel.Text)
-        return
-    end
-    local character = player.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if not root or not humanoid or humanoid.Health <= 0 then
-        routeLabel.Text = "Karakter belum siap."
-        return
-    end
-    local readOK, position = pcall(positionOf, target)
-    if not readOK or not position then
-        routeLabel.Text = "Koordinat target tidak bisa dibaca. Teleport dibatalkan."
-        return
-    end
-    routeGeneration = routeGeneration + 1
-    finishRoute("Rute dijeda. Menuju Tear...")
-    local moveOK, moveError = pcall(function()
-        if not target:IsDescendantOf(folder) then error("Target sudah hilang") end
-        character:PivotTo(CFrame.new(position + Vector3.new(0, 4, 0)))
-    end)
-    if moveOK then
-        routeLabel.Text = "Perpindahan diminta ke Tear + offset 4 stud. Ambil manual."
-        report("TELEPORT_REQUESTED", position)
-    else
-        routeLabel.Text = "Teleport gagal; lihat Log."
-        hub.log("TEAR", tostring(moveError))
-    end
-end)
-local minimizeConnection = minimize.Activated:Connect(function()
-    panel.Visible = false
-    panda.Visible = true
-end)
-local restoreConnection = panda.Activated:Connect(function()
-    panda.Visible = false
-    panel.Visible = true
-end)
-minimize.Visible = false
-panda.Visible = false
-button.Text = "STOP MONITOR TEAR"
-routeButton.Text = "START RUTE (memindahkan karakter)"
-local connection = button.Activated:Connect(function()
-    reason = "MANUAL"
-    running = false
-end)
-log("START", {mode = "manual_stop", references = #points, scope = "Client-visible AnomalyTears only"})
-
-local ok, err = pcall(function()
-    local waiting = false
-    while running do
-        if gui.Parent ~= parent then
-            reason = "UI_REMOVED"
-            break
-        end
-        local current = {}
-        local closestPosition, closestDistance, closestObject
-        local observedCount = 0
-        local character = player.Character
-        local rootPart = character and character:FindFirstChild("HumanoidRootPart")
-        local folder = W:FindFirstChild("AnomalyTears")
-        if not folder then
-            if not waiting then
-                log("WAITING_FOLDER")
-                waiting = true
-            end
-        else
-            waiting = false
-            for _, object in ipairs(folder:GetDescendants()) do
-                local readOK, position = pcall(function()
-                    if not object:IsDescendantOf(folder) then return nil end
-                    local ancestor = object.Parent
-                    while ancestor and ancestor ~= folder do
-                        if ancestor:IsA("Model") then return nil end
-                        ancestor = ancestor.Parent
-                    end
-                    return positionOf(object)
-                end)
-                if readOK and position then
-                    observedCount = observedCount + 1
-                    local distance = rootPart and (position - rootPart.Position).Magnitude or math.huge
-                    if not closestPosition or distance < closestDistance then
-                        closestPosition, closestDistance, closestObject = position, distance, object
-                    end
-                    local old = previous[object]
-                    if not old then
-                        report(first and "EXISTING" or "APPEARED", position)
-                        current[object] = position
-                    elseif (position - old).Magnitude >= 5 then
-                        report("MOVED", position)
-                        current[object] = position
-                    else
-                        -- Keep last reported position for movement comparison.
-                        current[object] = old
-                    end
-                end
-            end
-        end
-        for object, oldPosition in pairs(previous) do
-            if not current[object] then
-                report("NO_LONGER_OBSERVED", oldPosition)
-            end
-        end
-        if first then
-            local count = 0
-            for _ in pairs(current) do count = count + 1 end
-            log("BASELINE", {objects = count})
-            first = false
-        end
-        selectedTarget = closestObject
-        teleportButton.Text = closestObject and "TELEPORT KE TEAR TERDEKAT" or "TELEPORT KE TEAR | belum ada target"
-        if closestPosition then
-            local name, distanceToReference = nearest(closestPosition)
-            local playerDistance = rootPart and string.format("%.1f stud", closestDistance) or "karakter belum siap"
-            statusLabel.Text = string.format(
-                "Tear terbaca: %d | Terdekat darimu: %s\nAcuan wilayah: %s (%.1f stud)\nX %.1f | Y %.1f | Z %.1f\nAcuan terdekat, bukan batas wilayah pasti.",
-                observedCount, playerDistance, name, distanceToReference,
-                closestPosition.X, closestPosition.Y, closestPosition.Z
-            )
-        else
-            statusLabel.Text = "Tidak ada Tear berposisi yang terbaca di klien saat ini.\nIni tidak berarti tidak ada Tear di seluruh map."
-        end
-        previous = current
-        task.wait(1)
-    end
-end)
-
-running = false
-for _, notificationConnection in ipairs(notificationConnections) do
-    notificationConnection:Disconnect()
+local function watch(object,isNew)
+ if watched[object] or object:IsDescendantOf(hub.screen) or not (object:IsA("TextLabel") or object:IsA("TextButton")) then return end
+ local ancestor=object.Parent
+ while ancestor and ancestor~=gui do
+  if string.find(string.lower(ancestor.Name),"chat",1,true) then return end
+  ancestor=ancestor.Parent
+ end
+ watched[object]=true
+ local previous=not isNew and visible(object) and object.Text or nil
+ task.spawn(function()
+  while running and hub.alive and object:IsDescendantOf(gui) do
+   if visible(object) then
+    local text=object.Text
+    if text~=previous then previous=text;notification(text) end
+   else previous=nil end
+   task.wait(0.2)
+  end
+ end)
 end
-connection:Disconnect()
-minimizeConnection:Disconnect()
-restoreConnection:Disconnect()
+connect(gui.DescendantAdded,function(object) watch(object,true) end)
+for _,object in ipairs(gui:GetDescendants()) do watch(object,false) end
+pcall(function() connect(Chat.MessageReceived,function(message)
+ notification(message.Text,message.TextSource and message.TextSource.UserId or nil)
+end) end)
+beginTrip=function(cause,manualOnly)
+ if not running or not hub.alive or (not manualOnly and not armed) or busy or (not manualOnly and os.clock()-lastTrip<20) then return end
+ local character=localPlayer.Character
+ if not aliveCharacter(character) then say("Karakter belum siap; menunggu.");return end
+ local camera=W.CurrentCamera
+ if not camera or camera.CameraType==Enum.CameraType.Scriptable or UIS:GetFocusedTextBox() then say("Tunggu kamera normal / selesai mengetik.");return end
+ local root=character:FindFirstChild("HumanoidRootPart")
+ generation=generation+1;busy=true;if not manualOnly then lastTrip=os.clock() end
+ local current={character=character,generation=generation,pivot=character:GetPivot(),rootPosition=root.Position,camera=camera,cameraFrame=camera.CFrame,cameraFocus=camera.Focus,confirmed=false,collecting=false}
+ current.manual=manualOnly==true
+ if current.manual then lastFound=nil end
+ job=current;anchor=current
+ if current.manual then manualButton.Text="BATAL SCAN MANUAL" end
+ task.spawn(function()
+  local wasFishing,fishToken,wasClick,clickToken
+  local target,moved,returned=false,false,false
+  local ok,err=pcall(function()
+   say(cause..". Menyimpan posisi dan menjeda aktivitas...")
+   if hub.pauseFishingForTear then wasFishing,fishToken=hub.pauseFishingForTear() end
+   if hub.pauseClickForTear then wasClick,clickToken=hub.pauseClickForTear() end
+   local deadline=os.clock()+10
+   while (hub.fishingRunning and hub.fishingRunning()) or (hub.clickRunning and hub.clickRunning()) do
+    check(current);if os.clock()>=deadline then error("Aktivitas belum berhenti; tidak jadi berpindah",0) end
+    task.wait(0.1)
+   end
+   check(current)
+   target=nearestTarget(manualOnly)
+   if not target and not manualOnly and lastFound and os.clock()-lastFound.at<120 then
+    say("Memeriksa ulang koordinat hasil screening; keberadaan Tear belum dipastikan...")
+    moved=true;character:PivotTo(CFrame.new(lastFound.position+Vector3.new(0,5,0)))
+    local untilAt=os.clock()+5
+    repeat waitSafe(current,0.2);target=nearestTarget() until target or os.clock()>=untilAt
+   end
+   if not target then
+    for index,point in ipairs(points) do
+     check(current);target=nearestTarget(manualOnly);if target then break end
+     say(string.format("Mencari Tear %d/%d: %s",index,#points,point[1]))
+     moved=true;character:PivotTo(CFrame.new(point[2],point[3]+5,point[4]))
+     local untilAt=os.clock()+5
+     repeat
+      waitSafe(current,0.2);target=nearestTarget(manualOnly)
+     until target or os.clock()>=untilAt
+     if target then break end
+    end
+   end
+   if not target then
+    if manualOnly then current.manualResult="Tidak ada Tear terbaca pada rute 21 titik; bukan bukti server kosong";return end
+    error("Tear belum terbaca setelah rute; bukan bukti seluruh map kosong",0)
+   end
+   local position=targetPosition(target)
+   if not position then error("Target sudah hilang sebelum didekati",0) end
+   if manualOnly then
+    lastFound={position=position,at=os.clock()}
+    local region,distance
+    for _,point in ipairs(points) do
+     local d=(position-Vector3.new(point[2],point[3],point[4])).Magnitude
+     if not distance or d<distance then region,distance=point[1],d end
+    end
+    current.manualResult=string.format("Tear TERBACA dekat acuan %s | X %.1f Y %.1f Z %.1f | belum diambil",region,position.X,position.Y,position.Z)
+    hub.log("TEAR SCAN MANUAL",current.manualResult)
+    return -- Screening only: never enters the Inspect/collection branch.
+   end
+   say("Tear terbaca. Mendekati target...")
+   moved=true;character:PivotTo(CFrame.new(position+Vector3.new(0,3,0)))
+   waitSafe(current,0.7)
+   local prompt=findPrompt(target)
+   if not prompt then error("Prompt Inspect belum terbaca; tidak menebak remote pengambilan",0) end
+   local p=promptPosition(prompt)
+   local currentRoot=character:FindFirstChild("HumanoidRootPart")
+   if not p or (currentRoot.Position-p).Magnitude>prompt.MaxActivationDistance then error("Di luar jarak interaksi yang diizinkan prompt",0) end
+   if prompt.KeyboardKeyCode~=Enum.KeyCode.E then error("Tombol prompt bukan E; interaksi dibatalkan",0) end
+   local hold=math.max(10,prompt.HoldDuration)
+   if hold>60 then error("Durasi prompt melebihi batas tugas 60 detik",0) end
+   current.collecting=true;current.holdStarted=os.clock();heldPrompt=prompt
+   say("Inspect aktif. Menahan interaksi sesuai durasi prompt; menunggu Found milikmu...")
+   prompt:InputHoldBegin()
+   local holdEnd=os.clock()+hold
+   repeat
+    waitSafe(current,0.1)
+    if current.confirmed then break end
+    if not targetPosition(target) then break end
+    local here=promptPosition(prompt)
+    if not here or not prompt.Enabled or (character.HumanoidRootPart.Position-here).Magnitude>prompt.MaxActivationDistance then break end
+   until os.clock()>=holdEnd
+   releasePrompt()
+   local confirmedBy=os.clock()+8
+   while not current.confirmed and os.clock()<confirmedBy do waitSafe(current,0.1) end
+   current.collecting=false
+   if not current.confirmed then error("Pengambilan belum terkonfirmasi Found milikmu; tidak dianggap berhasil",0) end
+   say("Found milikmu terkonfirmasi. Menunggu kamera siap untuk pulang...")
+  end)
+  releasePrompt();current.collecting=false
+  if target and not manualOnly then ignored[target]=os.clock()+60 end
+  -- A deliberate STOP, death or respawn never causes a late teleport/resume.
+  if valid(current) then
+   local waitUntil=os.clock()+20
+   while valid(current) and W.CurrentCamera and W.CurrentCamera.CameraType==Enum.CameraType.Scriptable and os.clock()<waitUntil do task.wait(0.2) end
+   if valid(current) then
+    local homeOK,result=pcall(returnHome,current)
+    returned=homeOK and result==true
+   end
+  end
+  local canResume=valid(current) and returned
+  if job==current then job=nil;busy=false end
+  if manualButton.Parent then manualButton.Text="SCAN MANUAL (tanpa mengambil)" end
+  if canResume then
+   if wasFishing then hub.resumeFishingAfterTear(fishToken) end
+   if wasClick then hub.resumeClickAfterTear(clickToken) end
+   if manualOnly then say("HASIL SCAN: "..tostring(current.manualResult or err)..". Sudah pulang; AUTO tetap OFF.")
+   elseif ok then say("Anomaly terkonfirmasi. Sudah pulang; aktivitas sebelumnya diminta lanjut.")
+   else setArmed(false);say("AUTO OFF. "..tostring(err)..". Sudah kembali ke posisi awal.") end
+  elseif current.generation==generation and running then
+   setArmed(false);say("AUTO OFF. "..tostring(err or "Belum aman untuk pulang")..". Gunakan PULANG MANUAL saat aman.")
+  end
+ end)
+end
+say("Monitor siap. AUTO OFF. Gunakan SCAN MANUAL untuk screening awal tanpa mengambil.")
+local ok,err=pcall(function()
+ while running and hub.alive and panel.Parent do
+  local target,distance=nearestTarget()
+  if not busy then
+   if target then
+    detail.Text=string.format("Tear terlihat di klien | jarak %.1f stud. Deteksi bukan jaminan target masih tersedia.",distance)
+    if armed then beginTrip("Tear baru terbaca di klien") end
+   else detail.Text="Belum ada Tear yang terbaca di klien. Menunggu notifikasi atau objek muncul." end
+  end
+  task.wait(1)
+ end
+end)
+cancel();running=false
+for _,c in ipairs(links) do c:Disconnect() end
+releasePrompt();hub.setTearLamp(nil);hub.tearLoaded=false
 panel:Destroy()
-panda:Destroy()
-hub.setTearLamp(nil)
-hub.tearLoaded = false
-if not ok then
-    reason = "ERROR"
-    log("ERROR", {message = tostring(err):sub(1, 180)})
-end
-log("STOP", {reason = reason, reports = reports})
-
+if not ok then hub.log("TEAR AUTO ERROR",tostring(err)) end
 end
 
 local function startTearModule()
     if not hub.alive then return end
-    if hub.tearLoaded then hub.log("TEAR","Monitor sudah aktif. Gunakan START RUTE atau Teleport ke Tear."); return end
+    if hub.tearLoaded then hub.log("TEAR","Monitor sudah aktif. Buka Tear Scan dan gunakan AUTO ANOMALY: ON/OFF."); return end
     hub.tearLoaded = true
     task.spawn(function()
         if not hub.alive then return end
@@ -1411,7 +1256,7 @@ startTear.Activated:Connect(startTearModule)
 local ok, err = pcall(runFishing, pages["Auto Perfection"])
 if not ok then hub.log("ERROR FISH", tostring(err)) end
 styleModule(pages["Auto Perfection"])
-hub.log("HUB", "Buka Tear Scan dan aktifkan monitor. START RUTE memindahkan karakter; Teleport ke Tear memakai target yang masih terbaca.")
+hub.log("HUB", "Buka Tear Scan, aktifkan monitor, lalu AUTO ANOMALY: ON. Hanya konfirmasi Found milikmu yang dianggap berhasil. Tidak ada bypass anti-cheat.")
 
 -- Standalone Iki Iwak module, adapted from confirmed preview 12.
 do
