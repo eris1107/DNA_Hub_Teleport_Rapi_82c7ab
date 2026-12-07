@@ -210,10 +210,10 @@ local destinations = {
     {"Cooper Canyon Luar", -4149.375, 7.947, 622.095},
     {"Cooper Canyon Dalam", -4074.773, -547.175, 526.702},
     {"Glacial Serpent", 876.697, 3.878, 3771.281},
-    {"Cloudstone Temple", 194.129, 679.027, -5663.917},
     {"Cuci Ikan", 670.726, 1900.824, -5556.848},
     {"Tambang Kamboja", 59.379, 678.097, -5684.315},
-        
+    {"Cloudstone Temple", 194.129, 679.027, -5663.917}
+    
     }
 local areaPage = pages["Teleport Area"]
 label(areaPage,"TELEPORT AREA",4,26)
