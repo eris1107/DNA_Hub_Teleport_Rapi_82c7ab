@@ -2280,7 +2280,6 @@ local iwakCatalog = {
     ["jammerhead shark"]="Mythic",
     ["ketupat sea turtle"]="Mythic",
     ["ketupat swordfish"]="Mythic",
-    ["king crab"]="Mythic",
     ["komodo dragon"]="Mythic",
     ["korblox shark"]="Mythic",
     ["linked sword fish"]="Mythic",
@@ -2403,6 +2402,7 @@ local iwakCatalog = {
     ["icebreaker whale"]="Secret",
     ["jellybeam"]="Secret",
     ["ketupat whale"]="Secret",
+    ["king crab"]="Secret",
     ["king jelly"]="Secret",
     ["krampus shark"]="Secret",
     ["leviathan"]="Secret",
@@ -3487,7 +3487,6 @@ icy swordfish
 jammerhead shark
 ketupat sea turtle
 ketupat swordfish
-king crab
 komodo dragon
 korblox shark
 linked sword fish
@@ -3612,6 +3611,7 @@ great whale
 icebreaker whale
 jellybeam
 ketupat whale
+king crab
 king jelly
 krampus shark
 leviathan
